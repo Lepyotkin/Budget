@@ -155,6 +155,12 @@ header h1{font-family:var(--f-display);font-size:18px;font-weight:700;margin:0;l
 .seg.three{grid-template-columns:repeat(3,1fr)}
 .sub{font-size:12.5px;color:var(--muted)}
 .hbtns{display:flex;gap:8px}
+.rowbtn{width:100%;display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:14px;text-align:left;margin-top:-6px}
+.rowbtn .rt{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.rowbtn b{font-family:var(--f-display);font-size:15px;font-weight:500}
+.rowbtn small{color:var(--muted);font-size:12.5px}
+.rowbtn .chev{font-size:24px;color:var(--muted);line-height:1}
+#sheet .stats-h{align-items:center}
 .qrow{display:flex;gap:6px;overflow-x:auto;margin-top:-8px;padding-bottom:2px;scrollbar-width:none}
 .qrow::-webkit-scrollbar{display:none}
 .qc{flex:none;border:1px solid var(--line);background:var(--surface);border-radius:99px;padding:7px 12px;font-size:13.5px;white-space:nowrap}
@@ -231,7 +237,7 @@ header h1{font-family:var(--f-display);font-size:18px;font-weight:700;margin:0;l
 
   <section class="card day" id="day"></section>
   <section class="card" id="stats" hidden></section>
-  <section class="card" id="fc" hidden></section>
+  <section id="fc" hidden></section>
   <p class="note" id="storeNote"></p>
 </div>
 
@@ -314,7 +320,7 @@ async function initStore(){
 }
 function finishInit(){
   const firstTime=!ready;ready=true;
-  $('storeNote').textContent=mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные сохраняются только в этом браузере.';
+  $('storeNote').textContent=mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные хранятся только на этом телефоне. Иногда сохраняйте резервную копию в настройках.';
   render();
   if(firstTime&&!S.settings)openSettings(true);
 }
@@ -976,8 +982,8 @@ function avgDaily(t){
   let s=0;for(const e of S.entries)if(e.kind==='expense'&&e.daily&&e.date>=from&&e.date<t)s+=e.amount;
   return s/days;
 }
-function renderForecast(sim,t){
-  const box=$('fc'),st=cfg(),i=sim.info[t];if(!i){box.hidden=true;return}
+function forecastKids(sim,t){
+  const st=cfg(),i=sim.info[t];if(!i)return null;
   const avg=avgDaily(t);const daySpend=avg!=null?avg:Math.max(0,i.limit);
   const months=[];const d0=pd(t);
   for(let k=0;k<12;k++){
@@ -1007,7 +1013,16 @@ function renderForecast(sim,t){
   const firstNeg=months.find(x=>x.end<0);
   if(firstNeg)kids.push(h('div',{class:'alert',style:'margin-top:8px',text:'При нынешних тратах деньги закончатся в '+monthPrep(firstNeg.m)+' '+firstNeg.y+'. Стоит тратить меньше или отложить часть плановых расходов.'}));
   if(st.goalAmount>0)kids.push(h('p',{class:'sub',style:'margin-top:8px',text:goalAt?'Цель «'+(st.goalName||'копилка')+'» будет достигнута примерно в '+monthPrep(goalAt.m)+' '+goalAt.y+'.':'За год цель «'+(st.goalName||'копилка')+'» не будет достигнута: накопится около '+rub(months[11].pig)+' из '+rub(st.goalAmount)+'.'}));
-  box.replaceChildren(...kids);box.hidden=false;
+  return kids;
+}
+function renderForecast(sim,t){
+  const box=$('fc');if(!sim.info[t]){box.hidden=true;return}
+  box.replaceChildren(h('button',{type:'button',class:'rowbtn',onclick:()=>{const s=simulate(todayS());const kids=forecastKids(s,todayS());if(!kids)return;
+      kids[0].append(h('button',{type:'button',class:'btn ghost',style:'height:36px;padding:0 12px;font-size:13.5px;margin-left:auto',onclick:closeSheet,text:'Закрыть'}));
+      openSheet(...kids)}},
+    h('span',{class:'rt'},h('b',{text:'Прогноз на год'}),h('small',{text:'Сколько будет свободно и что останется в каждом месяце'})),
+    h('span',{class:'chev','aria-hidden':'true',text:'›'})));
+  box.hidden=false;
 }
 function monthPrep(m){return ['январе','феврале','марте','апреле','мае','июне','июле','августе','сентябре','октябре','ноябре','декабре'][m]}
 
