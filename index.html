@@ -153,6 +153,11 @@ header h1{font-family:var(--f-display);font-size:18px;font-weight:700;margin:0;l
 .op .a.sv{color:var(--accent)}
 .op.static{cursor:default}
 .seg.three{grid-template-columns:repeat(3,1fr)}
+.wrow{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.wmain{flex:1;min-width:0;background:none;border:0;padding:0;text-align:left}
+.wmain .wn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wmain small{color:var(--muted);font-size:12.5px;display:block}
+.wbtn{height:44px;padding:0 12px;font-size:13.5px;flex:none;max-width:42%;white-space:normal;line-height:1.15}
 .sub{font-size:12.5px;color:var(--muted)}
 .hbtns{display:flex;gap:8px}
 .rowbtn{width:100%;display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:14px;text-align:left;margin-top:-6px}
@@ -236,6 +241,7 @@ header h1{font-family:var(--f-display);font-size:18px;font-weight:700;margin:0;l
   </section>
 
   <section class="card day" id="day"></section>
+  <section class="card" id="wish" hidden></section>
   <section class="card" id="stats" hidden></section>
   <section id="fc" hidden></section>
   <p class="note" id="storeNote"></p>
@@ -320,14 +326,14 @@ async function initStore(){
 }
 function finishInit(){
   const firstTime=!ready;ready=true;
-  $('storeNote').textContent=mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные хранятся только на этом телефоне. Иногда сохраняйте резервную копию в настройках.';
+  $('storeNote').textContent=mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные сохраняются только в этом браузере.';
   render();
   if(firstTime&&!S.settings)openSettings(true);
 }
 
 /* ---------- settings normalisation ---------- */
 function normRec(r){return {freq:'month',month:1,wd:1,...r,shift:r.shift===undefined?r.kind==='income':!!r.shift}}
-function cfg(){const st=S.settings;return {...st,recurring:(st.recurring||[]).map(normRec),overrides:st.overrides||{},savePercent:+st.savePercent||0,piggyStart:+st.piggyStart||0,goalName:st.goalName||'',goalAmount:+st.goalAmount||0,leftover:st.leftover||'spread',mortgage:st.mortgage||null,quick:Array.isArray(st.quick)?st.quick:[],catLimits:st.catLimits||{}}}
+function cfg(){const st=S.settings;return {...st,wishes:Array.isArray(st.wishes)?st.wishes:[],recurring:(st.recurring||[]).map(normRec),overrides:st.overrides||{},savePercent:+st.savePercent||0,piggyStart:+st.piggyStart||0,goalName:st.goalName||'',goalAmount:+st.goalAmount||0,leftover:st.leftover||'spread',mortgage:st.mortgage||null,quick:Array.isArray(st.quick)?st.quick:[],catLimits:st.catLimits||{}}}
 function recWhen(r){
   if(r.freq==='week')return 'каждый '+WDAYS_FULL[(r.wd||1)-1].replace('среда','среду').replace('пятница','пятницу').replace('суббота','субботу');
   if(r.freq==='year')return 'каждый год '+r.day+' '+MONTHS_G[(r.month||1)-1];
@@ -415,7 +421,7 @@ function render(){
   const lastOfView=ds(new Date(vy,vm+1,0));
   const until=lastOfView>t?lastOfView:t;
   const sim=simulate(sel>until?sel:until);
-  renderHero(sim,t);renderQuick();renderAlerts(t);renderBanner();renderPiggy(sim,t);renderMort(sim,t);renderCal(sim,t);renderDay(sim,t);renderStats(sim,t);renderForecast(sim,t);
+  renderHero(sim,t);renderQuick();renderAlerts(t);renderBanner();renderPiggy(sim,t);renderMort(sim,t);renderCal(sim,t);renderDay(sim,t);renderWishes(sim,t);renderStats(sim,t);renderForecast(sim,t);
 }
 function renderEmpty(){
   $('hero').replaceChildren(
@@ -425,7 +431,7 @@ function renderEmpty(){
     h('button',{class:'hbtn',onclick:()=>openSettings(true),text:'Заполнить'}));
   $('monthTitle').textContent=MONTHS[vm]+' '+vy;$('cal').replaceChildren();
   $('day').replaceChildren(h('div',{class:'empty',text:'Календарь появится после первых настроек.'}));
-  $('piggy').hidden=$('stats').hidden=$('backupBanner').hidden=$('mort').hidden=$('fc').hidden=$('alerts').hidden=true;$('qchips').replaceChildren();
+  $('wish').hidden=$('piggy').hidden=$('stats').hidden=$('backupBanner').hidden=$('mort').hidden=$('fc').hidden=$('alerts').hidden=true;$('qchips').replaceChildren();
 }
 function incName(sim,d){const e=(sim.ev[d]||[]).find(x=>x.rec&&!x.auto&&x.kind==='income');return e?e.note:'поступления'}
 function renderHero(sim,t){
@@ -725,7 +731,7 @@ function openSettings(first,focus){
     const pct=pp.value.trim()?parseAmt(pp.value):0;if(!(pct>=0&&pct<=100))return showErr(err,'Процент в копилку должен быть от 0 до 100.');
     const pst=ps.value.trim()?parseAmt(ps.value):0;if(!isFinite(pst))return showErr(err,'Проверьте сумму «Уже накоплено».');
     const gam=ga.value.trim()?parseAmt(ga.value):0;if(!(gam>=0))return showErr(err,'Проверьте сумму цели.');
-    const st={startBalance:r2(b),startDate:sd.value||todayS(),recurring:rec,overrides:cur.overrides||{},savePercent:r2(pct),piggyStart:r2(pst),goalName:gn.value.trim(),goalAmount:r2(gam),leftover:lo2.checked?'save':'spread'};
+    const st={wishes:cur.wishes||[],startBalance:r2(b),startDate:sd.value||todayS(),recurring:rec,overrides:cur.overrides||{},savePercent:r2(pct),piggyStart:r2(pst),goalName:gn.value.trim(),goalAmount:r2(gam),leftover:lo2.checked?'save':'spread'};
     // категории
     const newCats=[];for(const r of catRows){const v=r.inp.value.trim();if(!v)continue;if(newCats.some(c=>c.toLowerCase()===v.toLowerCase()))return showErr(err,'Категория «'+v+'» указана дважды.');newCats.push(v)}
     if(!newCats.length)return showErr(err,'Оставьте хотя бы одну категорию.');
@@ -1058,6 +1064,54 @@ function openOps(){
   paint();
   openSheet(h('div',{style:'display:flex;justify-content:space-between;align-items:center;gap:8px'},h('h2',{text:'Все операции'}),h('button',{type:'button',class:'btn ghost',style:'height:38px;padding:0 12px;font-size:13.5px',onclick:closeSheet,text:'Закрыть'})),
     h('div',{class:'field'},q),seg,list);
+}
+
+/* ---------- покупки без даты ---------- */
+async function saveWishes(list){const s2=JSON.parse(JSON.stringify(S.settings));s2.wishes=list;await saveSettings(s2)}
+function renderWishes(sim,t){
+  const box=$('wish'),st=cfg(),i=sim.info[t],list=st.wishes;
+  const total=list.reduce((s,w)=>s+w.amount,0);
+  const kids=[h('div',{class:'stats-h'},h('h3',{text:'Покупки без даты'}),list.length?h('small',{class:'num',text:'всего '+rub(total)}):null)];
+  if(!list.length)kids.push(h('div',{class:'empty',text:'Запишите, что хотите купить, когда будут деньги. Эти суммы не влияют на лимит, пока вы не нажмёте «Потрачено сегодня».'}));
+  for(const w of list){
+    const fits=i?(i.pot-w.amount>=0):null;
+    kids.push(h('div',{class:'wrow'},
+      h('button',{type:'button',class:'wmain',onclick:()=>openWish(w)},
+        h('div',{class:'wn',text:w.name||w.cat||'Покупка'}),
+        h('small',{class:'num',text:(w.cat?w.cat+' · ':'')+rub(w.amount)+(fits===null?'':fits?' · хватает до «'+(i.nextInc?incName(sim,i.nextInc):'поступления')+'»':' · не хватает '+rub(w.amount-i.pot))})),
+      h('button',{type:'button',class:'btn wbtn',onclick:()=>spendWish(w),text:'Потрачено сегодня'})));
+  }
+  kids.push(h('button',{type:'button',class:'btn ghost full',style:'margin-top:8px;height:44px',onclick:()=>openWish(null),text:'+ Добавить покупку'}));
+  box.replaceChildren(...kids.filter(Boolean));box.hidden=false;
+}
+async function spendWish(w){
+  const t=todayS();const item={id:uidGen('e'),kind:'expense',amount:w.amount,date:t,note:w.name,cat:w.cat||'',daily:false,fromWish:true};
+  const before=cfg().wishes.slice();
+  sel=t;const d=new Date();vy=d.getFullYear();vm=d.getMonth();
+  await putEntry(item);await saveWishes(before.filter(x=>x.id!==w.id));
+  toast('«'+(w.name||'Покупка')+'» · '+rub(w.amount)+' записано на сегодня'+limitNote(item),{label:'Отменить',fn:async()=>{await delEntry(item.id);await saveWishes(before)}});
+}
+function openWish(w){
+  const name=h('input',{id:'w-name',autocomplete:'off',placeholder:'Например: зимняя резина',value:w?w.name:''});
+  const amt=h('input',{id:'w-amt',inputmode:'decimal',autocomplete:'off',placeholder:'0',value:w?String(w.amount):''});
+  const st={cat:w?w.cat||'':''};const cats=h('div',{class:'cats'});const err=errBox();
+  function paint(){const l=catList().slice();if(st.cat&&!l.includes(st.cat))l.push(st.cat);
+    cats.replaceChildren(...l.map(c=>h('button',{type:'button',class:st.cat===c?'on':'',onclick:()=>{st.cat=st.cat===c?'':c;paint()},text:c})))}
+  paint();
+  const save=async ev=>{ev.preventDefault();const a=parseAmt(amt.value);
+    if(!(a>0))return showErr(err,'Введите сумму больше нуля.');
+    if(!name.value.trim()&&!st.cat)return showErr(err,'Напишите, что планируете купить.');
+    const item={id:w?w.id:uidGen('w'),name:name.value.trim(),amount:r2(a),cat:st.cat};
+    const list=cfg().wishes.slice();const ix=list.findIndex(x=>x.id===item.id);if(ix>=0)list[ix]=item;else list.push(item);
+    closeSheet();await saveWishes(list);toast(w?'Сохранено':'Добавлено')};
+  const del=w?h('button',{type:'button',class:'btn danger',onclick:async()=>{if(!del.dataset.c){del.dataset.c='1';del.textContent='Точно удалить?';return}closeSheet();await saveWishes(cfg().wishes.filter(x=>x.id!==w.id));toast('Удалено')},text:'Удалить'}):null;
+  openSheet(h('form',{style:'display:flex;flex-direction:column;gap:14px',onsubmit:save},
+    h('h2',{text:w?'Изменить покупку':'Покупка без даты'}),
+    h('p',{text:'Сумма не влияет на лимит, пока вы не купили. Когда купите, нажмите «Потрачено сегодня»: расход запишется на сегодня как плановый и лимит пересчитается.'}),
+    h('div',{class:'field'},h('label',{for:'w-name',text:'Что купить'}),name),
+    h('div',{class:'field'},h('label',{for:'w-amt',text:'Сумма, ₽'}),amt),
+    h('div',{class:'field'},h('span',{class:'flabel',text:'Категория'}),cats),err,
+    h('div',{class:'actions'},del,h('button',{type:'button',class:'btn ghost',onclick:closeSheet,text:'Отмена'}),h('button',{type:'submit',class:'btn',text:'Сохранить'}))));
 }
 
 /* ---------- backup ---------- */
