@@ -250,6 +250,8 @@ header h1{font-family:var(--f-display);font-size:18px;font-weight:700;margin:0;l
 <div class="scrim" id="scrim" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast" hidden></div>
 
+<script src="firebase-app-compat.js"></script>
+<script src="firebase-firestore-compat.js"></script>
 <script>
 (function(){
 const $=id=>document.getElementById(id);
@@ -294,12 +296,54 @@ function saveLocal(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
 function lastBackup(){try{return localStorage.getItem(LS_BK)}catch(e){return null}}
 function toast(msg,action){const t=$('toast');t.replaceChildren(...[h('span',{text:msg}),action?h('button',{onclick:()=>{t.hidden=true;action.fn()},text:action.label}):null].filter(Boolean));t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,action?5000:2600)}
 async function remote(fn){if(mode!=='db')return;try{await fn()}catch(e){toast('Не удалось сохранить. Проверьте связь и попробуйте ещё раз.')}}
-async function saveSettings(st){S.settings=st;saveLocal();render();await remote(()=>col.doc('settings').set(st))}
-async function putEntry(e){const i=S.entries.findIndex(x=>x.id===e.id);if(i>=0)S.entries[i]=e;else S.entries.push(e);saveLocal();render();await remote(()=>col.doc(e.id).set(e))}
+async function saveSettings(st){st.updated=Date.now();S.settings=st;saveLocal();render();await remote(()=>col.doc('settings').set(st))}
+async function putEntry(e){e.updated=Date.now();const i=S.entries.findIndex(x=>x.id===e.id);if(i>=0)S.entries[i]=e;else S.entries.push(e);saveLocal();render();await remote(()=>col.doc(e.id).set(e))}
 async function delEntry(id){S.entries=S.entries.filter(x=>x.id!==id);saveLocal();render();await remote(()=>col.doc(id).delete())}
 
+const LS_SYNC='budget-sync-v1';let syncMode=false;
+function syncCfg(){try{return JSON.parse(localStorage.getItem(LS_SYNC)||'null')}catch(e){return null}}
+function setSyncCfg(c){try{if(c)localStorage.setItem(LS_SYNC,JSON.stringify(c));else localStorage.removeItem(LS_SYNC)}catch(e){}}
+function initFirebase(sc){
+  if(typeof firebase==='undefined')return false;
+  try{
+    if(!firebase.apps.length)firebase.initializeApp(sc.config);
+    const fs=firebase.firestore();
+    try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
+    const base=fs.collection('budgets').doc(sc.code).collection('items');
+    const clean=d=>JSON.parse(JSON.stringify(d));
+    col={doc:id=>{const r=base.doc(id);return {set:d=>{r.set(clean(d)).catch(()=>{});return Promise.resolve()},delete:()=>{r.delete().catch(()=>{});return Promise.resolve()}}}};
+    mode='db';syncMode=true;let first=true;
+    const timer=setTimeout(()=>{if(!ready)finishInit()},6000);
+    base.onSnapshot({includeMetadataChanges:true},snap=>{
+      const fromCache=snap.metadata.fromCache,docs=snap.docs;
+      if(fromCache&&snap.empty&&first)return;
+      const setDoc=docs.find(d=>d.id==='settings');
+      const ce=docs.filter(d=>d.id!=='settings').map(d=>d.data());
+      let settings=setDoc?setDoc.data():null,entries=ce;
+      if(first&&!fromCache){
+        first=false;
+        if(!sc.merged){
+          const ids=new Set(ce.map(e=>e.id));const up=S.entries.filter(e=>!ids.has(e.id));
+          if(!settings&&S.settings){settings=S.settings;col.doc('settings').set(settings)}
+          for(const e of up)col.doc(e.id).set(e);
+          entries=ce.concat(up);
+          setSyncCfg({...sc,merged:true});sc.merged=true;
+        }
+      }
+      S={settings,entries};saveLocal();clearTimeout(timer);
+      if(!ready)finishInit();else{updateNote();render()}
+    },()=>{clearTimeout(timer);if(!ready)finishInit()});
+    return true;
+  }catch(e){return false}
+}
+function updateNote(){
+  const n=$('storeNote');if(!n)return;
+  n.textContent=syncMode?(navigator.onLine?'Общий бюджет: данные синхронизируются между телефонами.':'Нет сети. Записи сохранятся на телефоне и отправятся, когда появится интернет.'):mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные хранятся только на этом телефоне. Иногда сохраняйте резервную копию в настройках.';
+}
+window.addEventListener('online',()=>updateNote());window.addEventListener('offline',()=>updateNote());
 async function initStore(){
   loadLocal();
+  if(!window.claude){const sc=syncCfg();if(sc&&sc.config&&sc.code&&initFirebase(sc))return}
   if(!window.claude||typeof window.claude.use!=='function'){finishInit();return}
   const timer=setTimeout(()=>{if(!ready)finishInit()},10000);
   try{
@@ -326,7 +370,7 @@ async function initStore(){
 }
 function finishInit(){
   const firstTime=!ready;ready=true;
-  $('storeNote').textContent=mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные сохраняются только в этом браузере.';
+  updateNote();
   render();
   if(firstTime&&!S.settings)openSettings(true);
 }
@@ -1126,22 +1170,77 @@ async function exportData(){
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));a.download=name;document.body.append(a);a.click();
   setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1500);markBackup();toast('Файл '+name+' сохранён в «Загрузки»');
 }
+async function pushAll(){await remote(async()=>{await col.doc('settings').set(S.settings);for(const e of S.entries)await col.doc(e.id).set(e)})}
+function mergeData(j){
+  const map=new Map(S.entries.map(e=>[e.id,e]));let add=0,upd=0;
+  for(const e of j.entries){const l=map.get(e.id);if(!l){map.set(e.id,e);add++}else if((e.updated||0)>(l.updated||0)){map.set(e.id,e);upd++}}
+  S.entries=[...map.values()];
+  if(!S.settings||(j.settings.updated||0)>(S.settings.updated||0))S.settings=j.settings;
+  return {add,upd};
+}
 async function importData(file){
   let j;try{j=JSON.parse(await file.text())}catch(e){toast('Это не файл копии бюджета');return}
   if(!j||j.app!=='budget-days'||!j.settings||!Array.isArray(j.entries)){toast('Это не файл копии бюджета');return}
-  const old=S.entries.map(e=>e.id);
-  S={settings:j.settings,entries:j.entries};saveLocal();closeSheet();sel=todayS();render();
-  await remote(async()=>{for(const id of old)if(!S.entries.some(e=>e.id===id))await col.doc(id).delete();await col.doc('settings').set(S.settings);for(const e of S.entries)await col.doc(e.id).set(e)});
-  toast('Данные загружены из копии');
+  const doMerge=async()=>{const r=mergeData(j);saveLocal();closeSheet();sel=todayS();render();await pushAll();toast('Объединено: новых записей '+r.add+', обновлено '+r.upd)};
+  const doReplace=async()=>{const old=S.entries.map(e=>e.id);S={settings:j.settings,entries:j.entries};saveLocal();closeSheet();sel=todayS();render();
+    await remote(async()=>{for(const id of old)if(!S.entries.some(e=>e.id===id))await col.doc(id).delete()});await pushAll();toast('Данные заменены записями из копии')};
+  if(!S.settings){await doReplace();return}
+  openSheet(h('h2',{text:'Загрузка копии'}),
+    h('p',{class:'num',text:'В файле '+j.entries.length+' '+plural(j.entries.length,'запись','записи','записей')+(j.exported?' от '+human(j.exported.slice(0,10)):'')+'. У вас сейчас '+S.entries.length+'.'}),
+    h('p',{text:'Объединить: добавит новые записи из файла и возьмёт более свежую версию тех, что есть в обоих местах. Ваши записи останутся. Удаления между телефонами так не передаются.'}),
+    h('p',{text:'Заменить: все текущие данные будут стёрты и заменены содержимым файла.'}),
+    h('div',{class:'actions'},h('button',{class:'btn',onclick:doMerge,text:'Объединить'}),h('button',{class:'btn danger',onclick:doReplace,text:'Заменить всё'})),
+    h('button',{class:'btn ghost full',onclick:closeSheet,text:'Отмена'}));
+}
+async function shareData(){
+  const name='budget-'+todayS()+'.json';const file=new File([backupJSON()],name,{type:'application/json'});
+  try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:'Бюджет по дням'});markBackup();return}}catch(e){if(e&&e.name==='AbortError')return}
+  exportData();
+}
+/* ---------- синхронизация ---------- */
+const b64e=o=>btoa(unescape(encodeURIComponent(JSON.stringify(o))));
+const b64d=s=>JSON.parse(decodeURIComponent(escape(atob(s))));
+function genCode(){const a='abcdefghijkmnpqrstuvwxyz23456789',r=crypto.getRandomValues(new Uint8Array(24));return Array.from(r,x=>a[x%a.length]).join('')}
+function parseFbConfig(text){
+  const o={};const re=/([A-Za-z]+)\s*:\s*["']([^"']+)["']/g;let m;while((m=re.exec(text)))o[m[1]]=m[2];
+  return o.apiKey&&o.projectId&&o.appId?o:null;
+}
+function inviteOf(sc){return 'BD1:'+b64e({c:sc.config,k:sc.code})}
+function syncBlock(){
+  if(!OFFLINE)return null;
+  const sc=syncCfg();const wrap=h('div',{style:'display:flex;flex-direction:column;gap:10px;padding-top:8px;border-top:1px solid var(--line)'});
+  wrap.append(h('div',{class:'flabel',style:'font-size:13.5px;color:var(--ink);font-weight:600',text:'Общий бюджет на двух телефонах'}));
+  if(sc){
+    const inv=inviteOf(sc);
+    wrap.append(h('p',{text:'Синхронизация включена: записи с этого телефона появляются на втором и наоборот. Без интернета приложение работает, а накопленные записи отправятся позже. Код ниже даёт полный доступ к бюджету, отправляйте его только жене.'}),
+      h('div',{class:'actions'},
+        h('button',{type:'button',class:'btn ghost',onclick:async()=>{try{if(navigator.share){await navigator.share({text:inv,title:'Код подключения'});return}}catch(e){if(e&&e.name==='AbortError')return}try{await navigator.clipboard.writeText(inv);toast('Код скопирован')}catch(e){toast('Не удалось скопировать код')}},text:'Отправить код второму телефону'}),
+        h('button',{type:'button',class:'btn danger',onclick:e=>{const b=e.currentTarget;if(!b.dataset.c){b.dataset.c='1';b.textContent='Точно отключить?';return}setSyncCfg(null);location.reload()},text:'Отключить'})));
+    return wrap;
+  }
+  const ta1=h('textarea',{id:'sy-cfg',rows:'5',placeholder:'const firebaseConfig = { apiKey: "...", projectId: "...", appId: "..." };',style:'width:100%;border-radius:12px;border:1px solid var(--line);background:var(--bg);padding:10px;font:inherit;font-size:13px'});
+  const ta2=h('textarea',{id:'sy-code',rows:'3',placeholder:'BD1:…',style:'width:100%;border-radius:12px;border:1px solid var(--line);background:var(--bg);padding:10px;font:inherit;font-size:13px'});
+  const err=errBox();
+  const create=()=>{const c=parseFbConfig(ta1.value);if(!c)return showErr(err,'Не удалось найти в тексте apiKey, projectId и appId. Скопируйте весь блок firebaseConfig из консоли Firebase.');
+    setSyncCfg({config:c,code:genCode(),merged:false});location.reload()};
+  const join=()=>{let o;try{o=b64d(ta2.value.trim().replace(/^BD1:/,''))}catch(e){return showErr(err,'Код не распознан. Скопируйте его целиком.')}
+    if(!o||!o.c||!o.c.apiKey||!o.k||String(o.k).length<20)return showErr(err,'Код не распознан. Скопируйте его целиком.');
+    setSyncCfg({config:o.c,code:o.k,merged:false});location.reload()};
+  wrap.append(h('p',{text:'Первый телефон: вставьте настройки проекта Firebase и нажмите «Включить». Приложение перезапустится и выгрузит ваши данные. Затем отправьте код второму телефону.'}),ta1,
+    h('button',{type:'button',class:'btn',onclick:create,text:'Включить синхронизацию'}),
+    h('p',{text:'Второй телефон: вставьте код, который прислал первый.'}),ta2,
+    h('button',{type:'button',class:'btn ghost',onclick:join,text:'Подключиться по коду'}),err);
+  return wrap;
 }
 function backupBlock(){
-  const fi=h('input',{id:'s-import',type:'file',accept:'.json,application/json',hidden:true,onchange:()=>{if(fi.files[0])importData(fi.files[0])}});
-  return h('div',{style:'display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--line)'},
+  const fi=h('input',{id:'s-import',type:'file',accept:'.json,application/json',hidden:true,onchange:()=>{if(fi.files[0])importData(fi.files[0]);fi.value=''}});
+  return h('div',{style:'display:flex;flex-direction:column;gap:12px'},syncBlock(),h('div',{style:'display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid var(--line)'},
     h('div',{class:'flabel',style:'font-size:13.5px;color:var(--ink);font-weight:600',text:'Резервная копия'}),
-    h('p',{text:'Файл со всеми настройками и записями. Через него можно перенести данные на другой телефон или в другую версию приложения. Загрузка из копии заменит текущие данные.'}),
+    h('p',{text:'Файл со всеми настройками и записями. Через него можно перенести данные на другой телефон: при загрузке можно объединить записи с текущими или заменить их.'}),
     h('div',{class:'actions'},
       S.settings?h('button',{type:'button',class:'btn ghost',onclick:exportData,text:'Сохранить копию'}):null,
-      h('button',{type:'button',class:'btn ghost',onclick:()=>fi.click(),text:'Загрузить из копии'})),fi);
+      S.settings&&OFFLINE&&navigator.share?h('button',{type:'button',class:'btn ghost',onclick:shareData,text:'Отправить копию'}):null),
+    h('button',{type:'button',class:'btn ghost full',onclick:()=>fi.click(),text:'Загрузить из копии'}),fi));
 }
 
 /* ---------- wiring ---------- */
