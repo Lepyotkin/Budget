@@ -422,8 +422,14 @@ function simulate(until){
   const ev=eventsMap(st.startDate,horizon);
   const dates=[];for(let d=st.startDate;d<=horizon;d=addD(d,1))dates.push(d);
   /* Зарплата — регулярный доход с наибольшей суммой; аванс и прочие поступления период не заканчивают, а входят в расчёт */
-  let salaryRid=null,salaryAmt=-1;
-  for(const r of st.recurring)if(r.kind==='income'){const a=amountAt(r,t);if(a>salaryAmt){salaryAmt=a;salaryRid=r.id}}
+  /* Зарплату можно выбрать в настройках. Иначе берётся доход с наибольшей ближайшей выплатой, вместе с разовыми доходами (премией) в пределах 5 дней от неё */
+  let salaryRid=null;const incRecs=st.recurring.filter(r=>r.kind==='income');
+  if(st.salaryId&&incRecs.some(r=>r.id===st.salaryId))salaryRid=st.salaryId;
+  else{let best=-1;
+    for(const r of incRecs){let tot=amountAt(r,t),ref=null;
+      for(const d of dates){if(d<t)continue;const e=(ev[d]||[]).find(x=>x.rec&&!x.auto&&x.rid===r.id);if(e){ref=d;tot=e.amount;break}}
+      if(ref)for(let k=-5;k<=5;k++)for(const e of ev[addD(ref,k)]||[])if(!e.rec&&e.kind==='income'&&!e.adj)tot+=e.amount;
+      if(tot>best){best=tot;salaryRid=r.id}}}
   const N=dates.length,net=Array(N).fill(0),daily=Array(N).fill(0),pig=Array(N).fill(0),isInc=Array(N).fill(false);
   dates.forEach((d,i)=>{for(const e of ev[d]||[]){if(e.kind==='expense'&&e.daily)daily[i]+=e.amount;net[i]+=netOf(e);pig[i]+=pigOf(e);if(e.rec&&!e.auto&&e.kind==='income'&&e.rid===salaryRid)isInc[i]=true}});
   const P=[0];for(let i=0;i<N;i++)P.push(P[i]+net[i]);
@@ -647,6 +653,7 @@ function openEntry(e,kind){
   const date=h('input',{id:'f-date',type:'date',value:e?e.date:(kind==='save'||kind==='unsave'?t:sel),min:S.settings.startDate});
   const note=h('input',{id:'f-note',autocomplete:'off',placeholder:'Например: продукты в «Ленте»',value:e?e.note||'':''});
   const plan=h('input',{id:'f-plan',type:'checkbox'});
+  const incHint=h('p',{text:'Премию к зарплате вносите на день выплаты: она учтётся как часть зарплаты, а не как отдельное поступление.'});
   const seg=h('div',{class:'seg three'}),seg2=h('div',{class:'seg'});const cats=h('div',{class:'cats'});const catWrap=h('div',{class:'field'},h('span',{class:'flabel',text:'Категория'}),cats);
   const planWrap=h('label',{class:'check'},plan,h('span',null,'Плановый расход',h('small',{text:'Крупная или обязательная трата: вычитается из бюджета до зарплаты, а не из дневного лимита.'})));
   const syncPlan=()=>{if(st.daily===null)plan.checked=date.value>t;else plan.checked=!st.daily};
@@ -662,6 +669,7 @@ function openEntry(e,kind){
         h('button',{type:'button',class:'on',onclick:addCat,text:'Добавить'})):
       h('button',{type:'button',style:'border-style:dashed;color:var(--muted)',onclick:()=>{st.adding=true;paint();const i=$('f-newcat');if(i)i.focus()},text:'+ Новая'}));
     catWrap.hidden=planWrap.hidden=st.kind!=='expense';seg2.hidden=top(st.kind)!=='pig';
+    incHint.hidden=st.kind!=='income';
     note.placeholder=top(st.kind)==='pig'?'Например: на отпуск':st.kind==='income'?'Например: премия':'Например: продукты в «Ленте»';
   }
   async function addCat(){const i=$('f-newcat');const name=(i&&i.value||'').trim().slice(0,30);if(!name)return;
@@ -681,7 +689,7 @@ function openEntry(e,kind){
     h('h2',{text:e?'Изменить запись':'Новая запись'}),seg,seg2,
     h('div',{class:'two'},h('div',{class:'field'},h('label',{for:'f-amt',text:'Сумма, ₽'}),amt),h('div',{class:'field'},h('label',{for:'f-date',text:'Дата'}),date)),
     h('div',{class:'field'},h('label',{for:'f-note',text:'Комментарий'}),note),
-    catWrap,planWrap,err,
+    incHint,catWrap,planWrap,err,
     h('div',{class:'actions'},del,h('button',{type:'button',class:'btn ghost',onclick:closeSheet,text:'Отмена'}),h('button',{type:'submit',class:'btn',text:'Сохранить'}))));
 }
 
@@ -778,7 +786,7 @@ function openSettings(first,focus){
     const pct=pp.value.trim()?parseAmt(pp.value):0;if(!(pct>=0&&pct<=100))return showErr(err,'Процент в копилку должен быть от 0 до 100.');
     const pst=ps.value.trim()?parseAmt(ps.value):0;if(!isFinite(pst))return showErr(err,'Проверьте сумму «Уже накоплено».');
     const gam=ga.value.trim()?parseAmt(ga.value):0;if(!(gam>=0))return showErr(err,'Проверьте сумму цели.');
-    const st={wishes:cur.wishes||[],startBalance:r2(b),startDate:sd.value||todayS(),recurring:rec,overrides:cur.overrides||{},savePercent:r2(pct),piggyStart:r2(pst),goalName:gn.value.trim(),goalAmount:r2(gam),leftover:lo2.checked?'save':'spread'};
+    const st={wishes:cur.wishes||[],startBalance:r2(b),startDate:sd.value||todayS(),recurring:rec,overrides:cur.overrides||{},savePercent:r2(pct),piggyStart:r2(pst),goalName:gn.value.trim(),goalAmount:r2(gam),leftover:lo2.checked?'save':'spread',salaryId:salSel.value};
     // категории
     const newCats=[];for(const r of catRows){const v=r.inp.value.trim();if(!v)continue;if(newCats.some(c=>c.toLowerCase()===v.toLowerCase()))return showErr(err,'Категория «'+v+'» указана дважды.');newCats.push(v)}
     if(!newCats.length)return showErr(err,'Оставьте хотя бы одну категорию.');
@@ -848,6 +856,8 @@ function openSettings(first,focus){
   const mp=h('input',{id:'m-pay',inputmode:'decimal',placeholder:'платёж в месяц',value:m.payment?String(m.payment):''});
   const mpF=h('div',{class:'field'},h('label',{for:'m-pay',text:'Платёж в месяц, ₽'}),mp);
   const syncM=()=>{mpF.hidden=!!ml.value};ml.addEventListener('change',syncM);syncM();
+  const salSel=h('select',{id:'s-sal'},h('option',{value:'',text:'Автоматически: самый крупный доход с премией'}),...(cur.recurring||[]).filter(r=>r.kind==='income'&&r.amount!=='').map(r=>h('option',{value:r.id,text:r.name})));
+  salSel.value=cur.salaryId||'';if(salSel.value!==(cur.salaryId||''))salSel.value='';
   const sec=t=>h('div',{class:'flabel',style:'padding-top:8px;border-top:1px solid var(--line);font-size:13.5px;color:var(--ink);font-weight:600',text:t});
   openSheet(h('form',{style:'display:flex;flex-direction:column;gap:14px',onsubmit:save},
     h('h2',{text:first?'Настроим бюджет':'Настройки'}),
@@ -856,6 +866,7 @@ function openSettings(first,focus){
     sec('Регулярные доходы и расходы'),
     h('p',{text:'Зарплата, аванс, ипотека, коммуналка, страховка, подписки. Пустые строки не сохранятся. Если в месяце нет нужного числа, операция встанет на последний день.'}),
     list,
+    h('div',{class:'field'},h('label',{for:'s-sal',text:'Что считать зарплатой'}),salSel,h('small',{class:'sub',text:'Период расчёта идёт от зарплаты до следующей зарплаты, остальные доходы (аванс) входят в сумму. Премию вносите разовым доходом на день выплаты: к зарплате она добавляется сама.'})),
     h('button',{type:'button',class:'btn ghost',onclick:()=>addRow({id:uidGen('r'),name:'',kind:'expense',amount:'',day:'',freq:'month',shift:false}),text:'+ Добавить регулярную операцию'}),
     sec('Копилка'),
     h('p',{text:'Отложенные деньги не попадают в дневной лимит.'}),
