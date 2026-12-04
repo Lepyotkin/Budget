@@ -421,8 +421,11 @@ function simulate(until){
   const horizon=addD(until,400);
   const ev=eventsMap(st.startDate,horizon);
   const dates=[];for(let d=st.startDate;d<=horizon;d=addD(d,1))dates.push(d);
+  /* Зарплата — регулярный доход с наибольшей суммой; аванс и прочие поступления период не заканчивают, а входят в расчёт */
+  let salaryRid=null,salaryAmt=-1;
+  for(const r of st.recurring)if(r.kind==='income'){const a=amountAt(r,t);if(a>salaryAmt){salaryAmt=a;salaryRid=r.id}}
   const N=dates.length,net=Array(N).fill(0),daily=Array(N).fill(0),pig=Array(N).fill(0),isInc=Array(N).fill(false);
-  dates.forEach((d,i)=>{for(const e of ev[d]||[]){if(e.kind==='expense'&&e.daily)daily[i]+=e.amount;net[i]+=netOf(e);pig[i]+=pigOf(e);if(e.rec&&!e.auto&&e.kind==='income')isInc[i]=true}});
+  dates.forEach((d,i)=>{for(const e of ev[d]||[]){if(e.kind==='expense'&&e.daily)daily[i]+=e.amount;net[i]+=netOf(e);pig[i]+=pigOf(e);if(e.rec&&!e.auto&&e.kind==='income'&&e.rid===salaryRid)isInc[i]=true}});
   const P=[0];for(let i=0;i<N;i++)P.push(P[i]+net[i]);
   const nxt=Array(N);let n=-1;for(let i=N-1;i>=0;i--){nxt[i]=n;if(isInc[i])n=i}
   const info={};let B=+st.startBalance||0,piggy=st.piggyStart;const ui=dates.indexOf(until);
@@ -434,7 +437,7 @@ function simulate(until){
     info[d]={start:B,pot,days,limit,spent,net:net[i],end:B+net[i]-flow,actualEnd:B+net[i]-spent,piggy,nextInc:nxt[i]===-1?null:dates[nxt[i]],periodEnd:dates[end-1]};
     B=B+net[i]-flow;
   }
-  return {info,ev};
+  return {info,ev,salaryRid};
 }
 
 /* ---------- view state ---------- */
@@ -477,7 +480,7 @@ function renderEmpty(){
   $('day').replaceChildren(h('div',{class:'empty',text:'Календарь появится после первых настроек.'}));
   $('wish').hidden=$('piggy').hidden=$('stats').hidden=$('backupBanner').hidden=$('mort').hidden=$('fc').hidden=$('alerts').hidden=true;$('qchips').replaceChildren();
 }
-function incName(sim,d){const e=(sim.ev[d]||[]).find(x=>x.rec&&!x.auto&&x.kind==='income');return e?e.note:'поступления'}
+function incName(sim,d){const e=(sim.ev[d]||[]).find(x=>x.rec&&!x.auto&&x.kind==='income'&&x.rid===sim.salaryRid);return e?e.note:'поступления'}
 function renderHero(sim,t){
   const i=sim.info[t];const hero=$('hero');
   if(!i){hero.replaceChildren(h('div',{class:'lbl',text:'Бюджет начнётся '+human(S.settings.startDate)}));return}
