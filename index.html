@@ -300,7 +300,8 @@ async function saveSettings(st){st.updated=Date.now();S.settings=st;saveLocal();
 async function putEntry(e){e.updated=Date.now();const i=S.entries.findIndex(x=>x.id===e.id);if(i>=0)S.entries[i]=e;else S.entries.push(e);saveLocal();render();await remote(()=>col.doc(e.id).set(e))}
 async function delEntry(id){S.entries=S.entries.filter(x=>x.id!==id);saveLocal();render();await remote(()=>col.doc(id).delete())}
 
-const LS_SYNC='budget-sync-v1';let syncMode=false;
+const LS_SYNC='budget-sync-v1';let syncMode=false;const SYNC={err:null,pending:false,last:null,fs:null,sc:null};
+const fbErr=e=>{const c=(e&&e.code)||'';return c==='permission-denied'?'нет прав: в Firebase не опубликованы правила доступа (permission-denied)':c==='unavailable'?'нет связи с серверами Firebase (unavailable): возможно, они недоступны из вашей сети':c==='not-found'?'база Firestore не создана в проекте (not-found)':c==='failed-precondition'?'Firestore не включён в проекте (failed-precondition)':(c||'ошибка')+(e&&e.message?': '+String(e.message).slice(0,120):'')};
 function syncCfg(){try{return JSON.parse(localStorage.getItem(LS_SYNC)||'null')}catch(e){return null}}
 function setSyncCfg(c){try{if(c)localStorage.setItem(LS_SYNC,JSON.stringify(c));else localStorage.removeItem(LS_SYNC)}catch(e){}}
 function initFirebase(sc){
@@ -308,14 +309,18 @@ function initFirebase(sc){
   try{
     if(!firebase.apps.length)firebase.initializeApp(sc.config);
     const fs=firebase.firestore();
+    try{fs.settings({experimentalAutoDetectLongPolling:true,merge:true})}catch(e){}
+    SYNC.fs=fs;SYNC.sc=sc;
     try{fs.enablePersistence({synchronizeTabs:true}).catch(()=>{})}catch(e){}
     const base=fs.collection('budgets').doc(sc.code).collection('items');
     const clean=d=>JSON.parse(JSON.stringify(d));
-    col={doc:id=>{const r=base.doc(id);return {set:d=>{r.set(clean(d)).catch(()=>{});return Promise.resolve()},delete:()=>{r.delete().catch(()=>{});return Promise.resolve()}}}};
+    col={doc:id=>{const r=base.doc(id);const bad=e=>{SYNC.err=fbErr(e);updateNote()};return {set:d=>{r.set(clean(d)).catch(bad);return Promise.resolve()},delete:()=>{r.delete().catch(bad);return Promise.resolve()}}}};
     mode='db';syncMode=true;let first=true;
     const timer=setTimeout(()=>{if(!ready)finishInit()},6000);
+    setTimeout(()=>{if(!SYNC.last&&!SYNC.err&&navigator.onLine){SYNC.err='сервер Firebase не отвечает (недоступен из вашей сети или не созданы база и правила). Нажмите «Проверить связь» в настройках';updateNote()}},12000);
     base.onSnapshot({includeMetadataChanges:true},snap=>{
       const fromCache=snap.metadata.fromCache,docs=snap.docs;
+      SYNC.pending=snap.metadata.hasPendingWrites;if(!fromCache){SYNC.err=null;if(!SYNC.pending)SYNC.last=new Date()}
       if(fromCache&&snap.empty&&first)return;
       const setDoc=docs.find(d=>d.id==='settings');
       const ce=docs.filter(d=>d.id!=='settings').map(d=>d.data());
@@ -332,13 +337,15 @@ function initFirebase(sc){
       }
       S={settings,entries};saveLocal();clearTimeout(timer);
       if(!ready)finishInit();else{updateNote();render()}
-    },()=>{clearTimeout(timer);if(!ready)finishInit()});
+    },e=>{SYNC.err=fbErr(e);clearTimeout(timer);if(!ready)finishInit();else updateNote()});
     return true;
   }catch(e){return false}
 }
 function updateNote(){
   const n=$('storeNote');if(!n)return;
-  n.textContent=syncMode?(navigator.onLine?'Общий бюджет: данные синхронизируются между телефонами.':'Нет сети. Записи сохранятся на телефоне и отправятся, когда появится интернет.'):mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные хранятся только на этом телефоне. Иногда сохраняйте резервную копию в настройках.';
+  const hh=SYNC.last?SYNC.last.getHours()+':'+pad(SYNC.last.getMinutes()):null;
+  n.style.color=syncMode&&SYNC.err?'var(--exp)':'';
+  n.textContent=syncMode?(SYNC.err?'Синхронизация не работает: '+SYNC.err+'.':navigator.onLine?(SYNC.pending?'Отправляем записи на сервер…':hh?'Синхронизировано в '+hh+'.':'Подключаемся к общему бюджету…'):'Нет сети. Записи сохранятся на телефоне и отправятся, когда появится интернет.'):mode==='db'?'Данные сохраняются в вашем аккаунте и видны только вам.':'Данные хранятся только на этом телефоне. Иногда сохраняйте резервную копию в настройках.';
 }
 window.addEventListener('online',()=>updateNote());window.addEventListener('offline',()=>updateNote());
 async function initStore(){
@@ -1219,6 +1226,19 @@ function parseFbConfig(text){
   const o={};const re=/([A-Za-z]+)\s*:\s*["']([^"']+)["']/g;let m;while((m=re.exec(text)))o[m[1]]=m[2];
   return o.apiKey&&o.projectId&&o.appId?o:null;
 }
+async function checkSync(){
+  const out=$('sy-res');const say=(t,bad)=>{if(out){out.textContent=t;out.style.color=bad?'var(--exp)':'var(--inc)'}};
+  if(!SYNC.fs||!SYNC.sc)return say('Синхронизация не запущена. Закройте и откройте приложение.',true);
+  say('Проверяем…');
+  const ref=SYNC.fs.collection('budgets').doc(SYNC.sc.code).collection('meta').doc('ping');
+  const lim=(p,ms)=>Promise.race([p,new Promise((_,rj)=>setTimeout(()=>rj({code:'unavailable',message:'таймаут'}),ms))]);
+  try{
+    await lim(ref.get({source:'server'}),10000);
+    say('Чтение с сервера работает.');
+    await lim(ref.set({t:Date.now()}),10000);
+    say('Связь с Firebase работает: чтение и запись проходят. Если данных всё равно нет, пришлите код ещё раз и подключитесь заново.');
+  }catch(e){say('Ошибка: '+fbErr(e)+'.',true)}
+}
 function inviteOf(sc){return 'BD1:'+b64e({c:sc.config,k:sc.code})}
 function syncBlock(){
   if(!OFFLINE)return null;
@@ -1229,7 +1249,9 @@ function syncBlock(){
     wrap.append(h('p',{text:'Синхронизация включена: записи с этого телефона появляются на втором и наоборот. Без интернета приложение работает, а накопленные записи отправятся позже. Код ниже даёт полный доступ к бюджету, отправляйте его только жене.'}),
       h('div',{class:'actions'},
         h('button',{type:'button',class:'btn ghost',onclick:async()=>{try{if(navigator.share){await navigator.share({text:inv,title:'Код подключения'});return}}catch(e){if(e&&e.name==='AbortError')return}try{await navigator.clipboard.writeText(inv);toast('Код скопирован')}catch(e){toast('Не удалось скопировать код')}},text:'Отправить код второму телефону'}),
+        h('button',{type:'button',class:'btn ghost',onclick:checkSync,text:'Проверить связь'}),
         h('button',{type:'button',class:'btn danger',onclick:e=>{const b=e.currentTarget;if(!b.dataset.c){b.dataset.c='1';b.textContent='Точно отключить?';return}setSyncCfg(null);location.reload()},text:'Отключить'})));
+    wrap.append(h('p',{id:'sy-res',class:'sub',text:''}));
     return wrap;
   }
   const ta1=h('textarea',{id:'sy-cfg',rows:'5',placeholder:'const firebaseConfig = { apiKey: "...", projectId: "...", appId: "..." };',style:'width:100%;border-radius:12px;border:1px solid var(--line);background:var(--bg);padding:10px;font:inherit;font-size:13px'});
